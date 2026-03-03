@@ -1,4 +1,4 @@
-FROM apache/airflow:2.8.1
+FROM apache/airflow:3.0.1-python3.12
 USER airflow
-RUN pip install --no-cache-dir requests pandas
-# No USER root - stay as airflow
+COPY requirements-docker.txt /tmp/requirements-docker.txt
+RUN pip install --no-cache-dir -r /tmp/requirements-docker.txt

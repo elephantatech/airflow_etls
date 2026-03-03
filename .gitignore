@@ -3,5 +3,7 @@ logs
 postgres_data
 tmp
 venv
+.venv
+.ruff_cache
 __pycache__
 *.pyc

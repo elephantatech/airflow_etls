@@ -1,0 +1,31 @@
+[project]
+name = "airflow-etls"
+version = "0.1.0"
+description = "Airflow ETL pipelines"
+requires-python = ">=3.12"
+dependencies = [
+    "requests",
+    "pandas",
+    "apache-airflow[postgres]>=3.1.0,<4",
+    "apache-airflow-providers-standard",
+]
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "pytest-mock",
+    "coverage",
+    "ruff",
+    "pre-commit",
+]
+
+[tool.ruff]
+line-length = 88
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "UP", "AIR"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

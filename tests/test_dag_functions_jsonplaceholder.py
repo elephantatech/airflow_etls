@@ -1,63 +1,125 @@
-# tests/test_dag_functions.py
-import pytest
-import requests
+import io
+
 import pandas as pd
-from airflow.models import TaskInstance
-from airflow.utils.context import Context
-from airflow_project.dags.jsonplaceholder_dag import extract_data, transform_data, load_data
+import pytest
 
-API_URL = "https://jsonplaceholder.typicode.com/posts"
+from dags.jsonplaceholder_dag import (
+    dag,
+    extract_data,
+    load_data,
+    transform_data,
+)
 
-def test_extract_data(mocker):
-    # Mock the requests.get call
-    mock_response = mocker.Mock()
-    mock_response.json.return_value = [{"userId": 1, "id": 1, "title": "test", "body": "test body"}]
-    mock_response.raise_for_status.return_value = None
-    mocker.patch("requests.get", return_value=mock_response)
 
-    # Mock TaskInstance
-    ti = TaskInstance(task=None)
-    context = Context(ti=ti)
+@pytest.fixture
+def mock_ti():
+    """A mock TaskInstance backed by a simple dict for xcom storage."""
+    from unittest.mock import MagicMock
 
-    # Call the function
-    extract_data(**context)
+    ti = MagicMock()
+    xcom_store = {}
 
-    # Assertions
-    assert ti.xcom_pull(key='api_data') == [{"userId": 1, "id": 1, "title": "test", "body": "test body"}]
-    requests.get.assert_called_once_with(API_URL)
+    def xcom_push(key, value):
+        xcom_store[key] = value
 
-def test_transform_data(mocker):
-    # Mock XCom pull
-    ti = TaskInstance(task=None)
-    ti.xcom_push(key='api_data', value=[{"userId": 1, "id": 1, "title": "test", "body": "test body"}])
-    context = Context(ti=ti)
-    context['ti'].xcom_pull = mocker.Mock(return_value=[{"userId": 1, "id": 1, "title": "test", "body": "test body"}])
+    def xcom_pull(task_ids=None, key=None):
+        return xcom_store.get(key)
 
-    # Mock TaskInstance
-    ti2 = TaskInstance(task=None)
-    context2 = Context(ti=ti2)
-    context2['ti'].xcom_pull = mocker.Mock(return_value=[{"userId": 1, "id": 1, "title": "test", "body": "test body"}])
+    ti.xcom_push = xcom_push
+    ti.xcom_pull = xcom_pull
+    ti._xcom_store = xcom_store
+    return ti
 
-    # Call the function
-    transform_data(**context2)
 
-    # Assertions
-    result = ti2.xcom_pull(key='transformed_data')
-    df = pd.read_json(result)
-    assert df.shape == (1, 4)
+class TestExtractData:
+    def test_success(self, mocker, mock_ti):
+        mock_response = mocker.MagicMock()
+        mock_response.json.return_value = [
+            {"userId": 1, "id": 1, "title": "test", "body": "test body"}
+        ]
+        mock_response.raise_for_status.return_value = None
+        mock_get = mocker.patch(
+            "dags.jsonplaceholder_dag.requests.get", return_value=mock_response
+        )
 
-def test_load_data(mocker):
-        # Mock XCom pull
-    ti = TaskInstance(task=None)
-    ti.xcom_push(key='transformed_data', value='[{"userId": 1, "id": 1, "title": "test", "body": "test body"}]')
-    context = Context(ti=ti)
-    context['ti'].xcom_pull = mocker.Mock(return_value='[{"userId": 1, "id": 1, "title": "test", "body": "test body"}]')
+        extract_data(ti=mock_ti)
 
-    # Mock pandas to_csv
-    mocker.patch("pandas.DataFrame.to_csv")
+        mock_get.assert_called_once_with("https://jsonplaceholder.typicode.com/posts")
+        assert mock_ti._xcom_store["api_data"] == [
+            {"userId": 1, "id": 1, "title": "test", "body": "test body"}
+        ]
 
-    # Call the function
-    load_data(**context)
+    def test_api_error_propagates(self, mocker, mock_ti):
+        mock_response = mocker.MagicMock()
+        mock_response.raise_for_status.side_effect = Exception("API error")
+        mocker.patch(
+            "dags.jsonplaceholder_dag.requests.get", return_value=mock_response
+        )
 
-    # Assertions
-    pd.DataFrame.to_csv.assert_called_once()
+        with pytest.raises(Exception, match="API error"):
+            extract_data(ti=mock_ti)
+
+
+class TestTransformData:
+    def test_correct_dataframe(self, mock_ti):
+        mock_ti._xcom_store["api_data"] = [
+            {"userId": 1, "id": 1, "title": "test", "body": "test body"},
+            {"userId": 2, "id": 2, "title": "test2", "body": "test body2"},
+        ]
+
+        transform_data(ti=mock_ti)
+
+        result = pd.read_json(io.StringIO(mock_ti._xcom_store["transformed_data"]))
+        assert result.shape == (2, 4)
+        assert list(result.columns) == ["userId", "id", "title", "body"]
+
+    def test_empty_input(self, mock_ti):
+        mock_ti._xcom_store["api_data"] = []
+
+        transform_data(ti=mock_ti)
+
+        result = pd.read_json(io.StringIO(mock_ti._xcom_store["transformed_data"]))
+        assert result.empty
+
+
+class TestLoadData:
+    def test_csv_write(self, mocker, mock_ti):
+        mock_ti._xcom_store["transformed_data"] = pd.DataFrame(
+            [{"userId": 1, "id": 1, "title": "test", "body": "test body"}]
+        ).to_json(date_format="iso")
+
+        mocker.patch("dags.jsonplaceholder_dag.os.makedirs")
+        mock_to_csv = mocker.patch("pandas.DataFrame.to_csv")
+
+        load_data(ti=mock_ti)
+
+        mock_to_csv.assert_called_once()
+
+    def test_directory_creation(self, mocker, mock_ti):
+        mock_ti._xcom_store["transformed_data"] = pd.DataFrame(
+            [{"userId": 1, "id": 1, "title": "test", "body": "test body"}]
+        ).to_json(date_format="iso")
+
+        mock_makedirs = mocker.patch("dags.jsonplaceholder_dag.os.makedirs")
+        mocker.patch("pandas.DataFrame.to_csv")
+
+        load_data(ti=mock_ti)
+
+        mock_makedirs.assert_called_once_with("/opt/airflow/data", exist_ok=True)
+
+
+class TestDagStructure:
+    def test_dag_loads(self):
+        assert dag is not None
+        assert dag.dag_id == "jsonplaceholder_data_pipeline"
+
+    def test_correct_task_count(self):
+        assert len(dag.tasks) == 3
+
+    def test_task_dependencies(self):
+        extract = dag.get_task("extract_data")
+        transform = dag.get_task("transform_data")
+        load = dag.get_task("load_data")
+
+        assert transform.task_id in [t.task_id for t in extract.downstream_list]
+        assert load.task_id in [t.task_id for t in transform.downstream_list]

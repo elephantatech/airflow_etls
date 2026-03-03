@@ -1,5 +1,5 @@
-import requests
 import pandas as pd
+import requests
 
 API_URL = "https://jsonplaceholder.typicode.com/posts"
 
